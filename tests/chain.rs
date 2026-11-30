@@ -6,7 +6,7 @@ mod demo;
 use std::net::TcpListener;
 
 use magnetite_mobile_core::{
-    Device, DeviceTab, RowItem, SyncError, add_favorite, cached, cached_archive, exchange,
+    Device, DeviceTab, RowItem, Sidebar, SyncError, add_favorite, cached, cached_archive, exchange,
     forget_archived, join, new_space, pin, refresh, refresh_archive, remove, rename, restore,
 };
 use magnetite_sync_proto::SyncCode;
@@ -420,13 +420,18 @@ fn while_the_phone_cannot_write_the_sidebar_a_desktop_is_asked() {
     assert!(page.pending);
 }
 
-#[test]
-fn a_change_made_is_settled_at_once_so_a_later_one_on_the_desktop_stands() {
-    let (chain, server) = chain(1);
-    let (secret, dir) = (demo::DEMO_SECRET.to_string(), dir("settled"));
-    refresh(server.clone(), secret.clone(), dir.clone()).unwrap();
+/// A page pinned on the phone while it could not write the chain's sidebar
+/// (a newer desktop's format), made by that desktop. The phone's app is
+/// then updated and can write it again: the test brings the format back to
+/// the one this version knows. Returns the pinned page's id.
+fn pinned_by_a_desktop(chain: &demo::Demo, server: &str, dir: &str) -> String {
+    let secret = demo::DEMO_SECRET.to_string();
+    refresh(server.into(), secret.clone(), dir.into()).unwrap();
+    let mut newer = held_sidebar(chain);
+    newer["version"] = 2.into();
+    chain.write("sidebar", &newer.to_string());
     let shown = pin(
-        dir.clone(),
+        dir.into(),
         "space-work".into(),
         "https://docs.rs/".into(),
         "Docs".into(),
@@ -436,35 +441,63 @@ fn a_change_made_is_settled_at_once_so_a_later_one_on_the_desktop_stands() {
     let RowItem::Page { page } = &shown.spaces[1].pinned.last().unwrap().item else {
         panic!("a pinned page")
     };
-    let pinned = page.id.clone();
-    exchange(server.clone(), secret.clone(), phone(), vec![], dir.clone()).unwrap();
+    exchange(server.into(), secret, phone(), vec![], dir.into()).unwrap();
     assert_eq!(chain.apply_all(), 1);
+    let mut made = held_sidebar(chain);
+    made["version"] = 1.into();
+    chain.write("sidebar", &made.to_string());
+    page.id.clone()
+}
 
+/// The desktop unpins page `id` again.
+fn unpin_on_the_desktop(chain: &demo::Demo, id: &str) {
+    let mut sidebar = held_sidebar(chain);
+    let spaces = sidebar["spaces"].as_array_mut().unwrap();
+    for space in spaces {
+        (space["pinned"].as_array_mut().unwrap()).retain(|n| n["id"] != id);
+    }
+    chain.write("sidebar", &sidebar.to_string());
+}
+
+/// Whether page `id` is pinned in `sidebar`.
+fn pinned_in(sidebar: &Sidebar, id: &str) -> bool {
+    (sidebar.spaces.iter().flat_map(|s| &s.pinned)).any(|r| match &r.item {
+        RowItem::Page { page } => page.id == id,
+        RowItem::Folder { .. } => false,
+    })
+}
+
+#[test]
+fn a_change_a_desktop_made_is_not_made_again_over_a_later_one_there() {
+    let (chain, server) = chain(1);
+    let (secret, dir) = (demo::DEMO_SECRET.to_string(), dir("made-again"));
+    let pinned = pinned_by_a_desktop(&chain, &server, &dir);
+    // Before the phone syncs again, the pin goes on the desktop.
+    unpin_on_the_desktop(&chain, &pinned);
+
+    refresh(server.clone(), secret.clone(), dir.clone()).unwrap();
+    exchange(server, secret, phone(), vec![], dir).unwrap();
+    let held = held_sidebar(&chain).to_string();
+    assert!(!held.contains(&pinned), "the phone does not pin it again");
+}
+
+#[test]
+fn a_change_a_desktop_made_is_settled_at_once_so_a_later_one_there_stands() {
+    let (chain, server) = chain(1);
+    let (secret, dir) = (demo::DEMO_SECRET.to_string(), dir("settled"));
+    let pinned = pinned_by_a_desktop(&chain, &server, &dir);
     // A sync as the apps run it: the sidebar first (it has the pin), then
     // the devices (a desktop made it).
     refresh(server.clone(), secret.clone(), dir.clone()).unwrap();
     exchange(server.clone(), secret.clone(), phone(), vec![], dir.clone()).unwrap();
 
-    // The pin goes again on the desktop; the phone does not bring it back.
-    let mut sidebar: serde_json::Value =
-        serde_json::from_str(&chain.read("sidebar").unwrap()).unwrap();
-    let work = sidebar["spaces"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|s| s["id"] == "space-work")
-        .unwrap();
-    work["pinned"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|n| n["id"] != pinned.as_str());
-    chain.write("sidebar", &sidebar.to_string());
+    // The pin goes on the desktop; the phone does not show it again.
+    unpin_on_the_desktop(&chain, &pinned);
     let synced = refresh(server, secret, dir).unwrap().unwrap();
-    let still = synced.spaces[1].pinned.iter().any(|r| match &r.item {
-        RowItem::Page { page } => page.id == pinned,
-        RowItem::Folder { .. } => false,
-    });
-    assert!(!still, "the pin the desktop took away stays away");
+    assert!(
+        !pinned_in(&synced, &pinned),
+        "the pin taken away stays away"
+    );
 }
 
 #[test]

@@ -13,9 +13,10 @@
 //! in the phone's entry of the `devices` collection (`devices::exchange`),
 //! as before phones wrote the sidebar: a desktop makes those it knows in
 //! its own sidebar, syncs it, and puts the edit's id into its entry's
-//! `applied`. Once the phone sees that, it stops listing the edit, and drops
-//! it when the sidebar it reads shows the change, with the earlier edits of
-//! the same item, or a week after the desktop said so.
+//! `applied`. Once the phone sees that, it stops listing the edit and no
+//! longer writes it itself (the desktop may have changed the item again
+//! since), and drops it when the sidebar it reads shows the change, with the
+//! earlier edits of the same item, or a week after the desktop said so.
 //!
 //! Every change can be made twice without harm: one that adds something
 //! carries the new item's id, so whoever makes it again finds the item

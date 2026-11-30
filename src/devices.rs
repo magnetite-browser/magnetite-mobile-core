@@ -102,9 +102,6 @@ pub fn exchange(
     let id = keys.collection_id(DEVICES);
     let path = format!("/collections/{id}");
     let now = now_ms() / 1000;
-    // This phone's changes to the sidebar and archive, written by itself.
-    // What does not go through stays listed below, for a desktop to make.
-    crate::chain::write_changes(server, secret, dir).ok();
     for _ in 0..TRIES {
         let reply = request(server, &keys, "GET", &path, None)?;
         let (version, mut all) = match reply.status {
@@ -154,6 +151,11 @@ pub fn exchange(
         if !applied.is_empty() {
             crate::chain::settle(dir);
         }
+        // This phone's changes to the sidebar and archive, written by itself
+        // only now: one a desktop made already is not made again, over what
+        // changed there since. What does not go through stays listed, for a
+        // desktop to make.
+        crate::chain::write_changes(server, secret, dir).ok();
         let edits: Vec<serde_json::Value> = edits::pending(dir)?
             .iter()
             .filter_map(|e| serde_json::to_value(e).ok())
