@@ -6,8 +6,10 @@ Thanks for helping. Before a pull request:
   `cargo test` pass.
 - Commit subjects follow conventional commits, short: `fix(sync): …`,
   `feat(sidebar): …`.
-- The core reads the chain's sidebar and never writes it. What it writes is
-  this device's own entry in the `devices` collection (`src/devices.rs`).
+- The core writes the chain's sidebar and archive only to make this phone's
+  own changes in the newest ones (`chain::write_changes`), never over one in
+  a newer format. Besides, it writes this device's own entry in the `devices`
+  collection (`src/devices.rs`).
 - Both apps call this code. A change to an exported function or type needs a
   change in [magnetite-ios](https://github.com/magnetite-browser/magnetite-ios)
   and [magnetite-android](https://github.com/magnetite-browser/magnetite-android).

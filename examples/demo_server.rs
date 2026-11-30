@@ -9,6 +9,9 @@
 //! every tab the phones list, `curl -X POST localhost:8787/demo/apply` one
 //! that makes the changes the phones asked for, and
 //! `curl -X POST localhost:8787/demo/phone` a phone with tabs open.
+//! `http://localhost:8787/demo/ads` is a page with an image that EasyList
+//! blocks (`/ad-choices.png$image`): it says whether the image loaded.
+//! `…/demo/magnetite-demo.bin` is a file to download.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -52,11 +55,21 @@ pub const SIDEBAR: &str = r#"{
      ],
      "today": [
        {"id": "today-1", "url": "https://example.com/", "title": "Example Domain"}
+     ],
+     "bookmarks": [
+       {"kind": "folder", "id": "bm-dir-1", "title": "Docs", "children": [
+         {"kind": "tab", "id": "bm-1", "url": "https://doc.rust-lang.org/book/", "title": "The Rust Programming Language"},
+         {"kind": "tab", "id": "bm-2", "url": "https://www.swift.org/documentation/", "title": "Swift Documentation"}
+       ]},
+       {"kind": "tab", "id": "bm-3", "url": "https://www.gutenberg.org/", "title": "Project Gutenberg"}
      ]},
     {"id": "space-work", "title": "Work", "icon": "briefcase", "accent": {"red": 0.2, "green": 0.5, "blue": 0.9},
      "profile_id": "9c2e7d14-2b7a-4c55-8e01-5d7f3a9b6c02",
      "pinned": [
        {"kind": "tab", "id": "pin-4", "url": "https://github.com/magnetite-browser/magnetite", "title": "magnetite", "home_url": "https://github.com/magnetite-browser/magnetite"}
+     ],
+     "bookmarks": [
+       {"kind": "tab", "id": "bm-4", "url": "https://docs.github.com/", "title": "GitHub Docs"}
      ]}
   ]
 }"#;
@@ -66,6 +79,9 @@ pub const SIDEBAR: &str = r#"{
 pub struct Demo {
     keys: Arc<ChainKeys>,
     held: Arc<Mutex<HashMap<String, CollectionResponse>>>,
+    /// The collection another device writes just before the next write of
+    /// it arrives (`write_first`).
+    first: Arc<Mutex<Option<String>>>,
 }
 
 #[allow(dead_code)]
@@ -79,6 +95,7 @@ impl Demo {
                     .keys(),
             ),
             held: Arc::default(),
+            first: Arc::default(),
         };
         demo.hold("sidebar", version, SIDEBAR);
         demo
@@ -103,6 +120,12 @@ impl Demo {
         let c = held.get(&id)?;
         let plain = self.keys.open(&id, c.version, &c.sealed()).ok()?;
         String::from_utf8(plain).ok()
+    }
+
+    /// Another device writes collection `name` first, once: the next write
+    /// of it that arrives is refused, as the collection is a version on.
+    pub fn write_first(&self, name: &str) {
+        *self.first.lock().unwrap() = Some(name.into());
     }
 
     /// Write `plain` as the next version of collection `name`, as another
@@ -203,8 +226,11 @@ impl Demo {
 
     /// Answer requests on `listener` for ever.
     pub fn serve(&self, listener: &TcpListener) {
+        // Each connection on its own thread: a browser opens connections
+        // ahead that it sends nothing on, which would hold up the others.
         for stream in listener.incoming().flatten() {
-            self.answer(stream);
+            let demo = self.clone();
+            std::thread::spawn(move || demo.answer(stream));
         }
     }
 
@@ -233,6 +259,15 @@ impl Demo {
             words.next().unwrap_or_default(),
             words.next().unwrap_or_default(),
         );
+        if let Some((kind, page)) = page(path) {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                page.len()
+            );
+            let _ = stream.write_all(page);
+            return;
+        }
         let (status, answer) = self.reply(method, path, &body);
         let _ = write!(
             stream,
@@ -258,6 +293,16 @@ impl Demo {
         let Some(id) = path.strip_prefix("/v2/collections/") else {
             return ("404 Not Found", String::new());
         };
+        if method == "PUT" {
+            let first =
+                (self.first.lock().unwrap()).take_if(|name| self.keys.collection_id(name) == id);
+            if let Some(name) = first {
+                let plain =
+                    (self.read(&name)).unwrap_or_else(|| r#"{"version":1,"entries":[]}"#.into());
+                self.write(&name, &plain);
+                return ("409 Conflict", String::new());
+            }
+        }
         let mut held = self.held.lock().unwrap();
         match method {
             "GET" => match held.get(id) {
@@ -283,6 +328,32 @@ impl Demo {
             }
             _ => ("405 Method Not Allowed", String::new()),
         }
+    }
+}
+
+/// The pages for trying the apps' browsing: one whose image EasyList blocks,
+/// and a file no web view shows, so it is downloaded.
+fn page(path: &str) -> Option<(&'static str, &'static [u8])> {
+    const ADS: &str = r#"<!doctype html><meta name="viewport" content="width=device-width">
+<title>Content blocking</title>
+<h1>Content blocking</h1>
+<p id="state">Loading the ad…</p>
+<img src="/demo/ad-choices.png" alt="" width="1" height="1"
+  onload="state.textContent = 'The ad loaded'" onerror="state.textContent = 'The ad was blocked'">
+"#;
+    /// A transparent pixel.
+    const PIXEL: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x04, 0x00, 0x00, 0x00, 0xb5,
+        0x1c, 0x0c, 0x02, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64,
+        0x60, 0x00, 0x00, 0x00, 0x06, 0x00, 0x02, 0x30, 0x81, 0xd0, 0x2f, 0x00, 0x00, 0x00, 0x00,
+        0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    match path {
+        "/demo/ads" => Some(("text/html; charset=utf-8", ADS.as_bytes())),
+        "/demo/ad-choices.png" => Some(("image/png", PIXEL)),
+        "/demo/magnetite-demo.bin" => Some(("application/octet-stream", &[0x4d; 4096])),
+        _ => None,
     }
 }
 
