@@ -1,0 +1,4 @@
+# The Android app runs from API 26; Java 9 APIs (reachabilityFence, the JDK's
+# Cleaner) arrive with API 28 and 33. Keeps the Kotlin bindings to Java 8 APIs.
+[bindings.kotlin]
+java_8_compatible = true
