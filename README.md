@@ -8,7 +8,8 @@ the archive it holds, and changing them. The apps call it through
 [UniFFI](https://mozilla.github.io/uniffi-rs/).
 
 A phone's changes to the sidebar (pin a page, add a favorite, a new space,
-rename, remove) and to the archive (bring a closed tab back, remove one for
+rename, remove; a space's icon, colour and place, and deleting one) and to
+the archive (bring a closed tab back, remove one for
 good) are shown at once, marked as waiting, and written into the chain by
 the phone itself: it reads the newest sidebar and archive, makes its changes
 in them and writes them as the next versions. A removed pinned tab or

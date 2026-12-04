@@ -188,6 +188,65 @@ pub fn rename(dir: String, item: String, title: String) -> Result<Option<Sidebar
     change(&dir, edits::Change::Rename { item, title })
 }
 
+/// Give space `space` the icon `icon`: an emoji, or the name of one of the
+/// desktop's icons; none: no icon of its own.
+#[uniffi::export]
+pub fn set_space_icon(
+    dir: String,
+    space: String,
+    icon: Option<String>,
+) -> Result<Option<Sidebar>, SyncError> {
+    let icon = icon.map(|i| i.trim().to_string()).filter(|i| !i.is_empty());
+    change(&dir, edits::Change::SpaceIcon { item: space, icon })
+}
+
+/// Give space `space` the colour `accent`; none: no colour of its own.
+#[uniffi::export]
+pub fn set_space_color(
+    dir: String,
+    space: String,
+    accent: Option<Accent>,
+) -> Result<Option<Sidebar>, SyncError> {
+    let accent = accent.map(|a| {
+        let color = magnetite_core::Color {
+            red: a.red,
+            green: a.green,
+            blue: a.blue,
+        };
+        color.sanitised()
+    });
+    change(
+        &dir,
+        edits::Change::SpaceColor {
+            item: space,
+            accent,
+        },
+    )
+}
+
+/// Put space `space` before space `before`; last without one.
+#[uniffi::export]
+pub fn move_space(
+    dir: String,
+    space: String,
+    before: Option<String>,
+) -> Result<Option<Sidebar>, SyncError> {
+    change(
+        &dir,
+        edits::Change::MoveSpace {
+            item: space,
+            before,
+        },
+    )
+}
+
+/// Delete space `space`, as a desktop does: its pinned and Today tabs go to
+/// the archive, its bookmarks go with it. The last space stays.
+#[uniffi::export]
+pub fn remove_space(dir: String, space: String) -> Result<Option<Sidebar>, SyncError> {
+    change(&dir, edits::Change::RemoveSpace { item: space })
+}
+
 /// Unpin pinned tab `item`, or remove favorite `item`. It goes to the
 /// archive.
 #[uniffi::export]
