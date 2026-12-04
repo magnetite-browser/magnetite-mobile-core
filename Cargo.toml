@@ -25,7 +25,7 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 # From this release on the sidebar merges, unknown fields are kept and the
 # archive syncs.
-magnetite-core = { git = "https://github.com/magnetite-browser/magnetite", tag = "v0.0.21" }
+magnetite-core = { git = "https://github.com/magnetite-browser/magnetite", tag = "v0.0.24" }
 magnetite-sync-proto = { git = "https://github.com/magnetite-browser/magnetite-sync", tag = "v0.1.0" }
 uniffi = "0.33"
 ureq = "3"

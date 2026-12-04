@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use magnetite_core::archive::ArchivedTab;
-use magnetite_core::{FavoriteSet, Other, SidebarNode, SidebarSnapshot, Space, TabItem};
+use magnetite_core::{Favorite, Other, SidebarNode, SidebarSnapshot, Space, TabItem};
 use serde::{Deserialize, Serialize};
 
 use crate::SyncError;
@@ -58,7 +58,7 @@ pub enum Change {
         url: String,
         title: String,
     },
-    /// A new favorite `item`, last among those of the space's profile.
+    /// A new favorite `item` in the space's profile, last of all favorites.
     Favorite {
         space: String,
         item: String,
@@ -377,18 +377,10 @@ pub fn apply_both(
                 .profile_id
                 .clone();
             let tab = new_tab(id, url, title);
-            match snapshot
-                .favorites
-                .iter_mut()
-                .find(|f| f.profile_id == profile)
-            {
-                Some(set) => set.items.push(tab),
-                None => snapshot.favorites.push(FavoriteSet {
-                    profile_id: profile,
-                    items: vec![tab],
-                    other: Other::new(),
-                }),
-            }
+            snapshot.favorites.push(Favorite {
+                profile_id: profile,
+                tab,
+            });
             Some(id.clone())
         }
         Change::NewSpace {
@@ -427,13 +419,13 @@ pub fn apply_both(
                 let removed = remove_pinned(&mut space.pinned, item);
                 gone.extend(removed.into_iter().map(|t| (t, Some(space.id.clone()))));
             }
-            for set in &mut snapshot.favorites {
-                let (out, stay) = std::mem::take(&mut set.items)
-                    .into_iter()
-                    .partition(|t| &t.id == item);
-                set.items = stay;
-                let space = space_of_profile(&snapshot.spaces, &set.profile_id);
-                gone.extend(Vec::into_iter(out).map(|t| (t, space.clone())));
+            let (out, stay): (Vec<Favorite>, Vec<Favorite>) =
+                (std::mem::take(&mut snapshot.favorites).into_iter())
+                    .partition(|f| &f.tab.id == item);
+            snapshot.favorites = stay;
+            for favorite in out {
+                let space = space_of_profile(&snapshot.spaces, &favorite.profile_id);
+                gone.push((favorite.tab, space));
             }
             for (tab, space) in gone {
                 if let Some(space) = space {
@@ -487,10 +479,7 @@ fn find_tab(snapshot: &SidebarSnapshot, id: &str) -> bool {
         })
     }
     snapshot.spaces.iter().any(|s| in_tree(&s.pinned, id))
-        || snapshot
-            .favorites
-            .iter()
-            .any(|f| f.items.iter().any(|t| t.id == id))
+        || snapshot.favorites.iter().any(|f| f.tab.id == id)
 }
 
 /// The name of space, folder, pinned tab or favorite `id`, if it is there.
@@ -511,7 +500,7 @@ fn title_of<'a>(snapshot: &'a SidebarSnapshot, id: &str) -> Option<&'a str> {
         }
     });
     space.or_else(|| {
-        (snapshot.favorites.iter().flat_map(|f| &f.items))
+        (snapshot.favorites.iter().map(|f| &f.tab))
             .find(|t| t.id == id)
             .map(|t| t.title.as_str())
     })
@@ -547,7 +536,7 @@ fn rename(snapshot: &mut SidebarSnapshot, id: &str, title: &str) -> bool {
     let favorite = snapshot
         .favorites
         .iter_mut()
-        .flat_map(|f| f.items.iter_mut())
+        .map(|f| &mut f.tab)
         .find(|t| t.id == id);
     favorite.is_some_and(|t| {
         t.custom_title = true;
@@ -649,7 +638,7 @@ mod tests {
         assert!(apply(&mut s, &rename("s")).is_some());
         assert!(apply(&mut s, &rename("gone")).is_none());
         assert_eq!(s.spaces[0].title, "Mine");
-        assert!(s.favorites[0].items[0].custom_title);
+        assert!(s.favorites[0].tab.custom_title);
 
         apply(&mut s, &Change::Remove { item: "t1".into() });
         apply(&mut s, &Change::Remove { item: "f1".into() });
