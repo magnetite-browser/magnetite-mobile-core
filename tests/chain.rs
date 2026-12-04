@@ -6,9 +6,10 @@ mod demo;
 use std::net::TcpListener;
 
 use magnetite_mobile_core::{
-    Device, DeviceTab, RowItem, Sidebar, SyncError, add_favorite, archive_closed, cached,
-    cached_archive, exchange, forget_archived, join, new_space, pin, refresh, refresh_archive,
-    remove, rename, restore,
+    Accent, Device, DeviceTab, RowItem, Sidebar, SyncError, add_bookmark, add_favorite,
+    archive_closed, cached, cached_archive, exchange, forget_archived, join, move_space,
+    new_folder, new_space, pin, refresh, refresh_archive, remove, remove_space, rename, restore,
+    set_space_color, set_space_icon,
 };
 use magnetite_sync_proto::SyncCode;
 
@@ -265,6 +266,83 @@ fn a_change_made_on_the_phone_is_written_into_the_chain_by_the_phone() {
     );
     // Nothing newer on the server than what the phone wrote.
     assert_eq!(refresh(server, secret, dir).unwrap(), None);
+}
+
+#[test]
+fn a_space_changed_sorted_filled_and_deleted_on_the_phone_is_so_in_the_chain() {
+    let (chain, server) = chain(1);
+    let (secret, dir) = (demo::DEMO_SECRET.to_string(), dir("spaces"));
+    refresh(server.clone(), secret.clone(), dir.clone()).unwrap();
+    let (home, work) = ("space-home".to_string(), "space-work".to_string());
+
+    let red = Accent {
+        red: 1.0,
+        green: 0.0,
+        blue: 0.0,
+    };
+    set_space_icon(dir.clone(), home.clone(), Some("rocket".into())).unwrap();
+    set_space_color(dir.clone(), home.clone(), Some(red)).unwrap();
+    new_folder(dir.clone(), home.clone(), "Reading".into(), None).unwrap();
+    add_bookmark(
+        dir.clone(),
+        home.clone(),
+        "https://docs.rs/".into(),
+        "Docs".into(),
+    )
+    .unwrap();
+    let shown = move_space(dir.clone(), work.clone(), Some(home.clone()))
+        .unwrap()
+        .unwrap();
+    // Shown at once: the other space first, this one with its new look.
+    assert_eq!(
+        (shown.spaces[0].id.as_str(), shown.spaces[1].id.as_str()),
+        ("space-work", "space-home")
+    );
+    assert_eq!(shown.spaces[1].icon.as_deref(), Some("rocket"));
+    assert_eq!(shown.spaces[1].accent, Some(red));
+
+    exchange(server.clone(), secret.clone(), phone(), vec![], dir.clone()).unwrap();
+    assert_eq!(listed_edits(&chain), 0);
+    let held = held_sidebar(&chain);
+    assert_eq!(held["spaces"][0]["id"], "space-work");
+    let space = &held["spaces"][1];
+    assert_eq!(
+        (&space["id"], &space["icon"]),
+        (&"space-home".into(), &"rocket".into())
+    );
+    assert_eq!(space["accent"]["red"], 1.0);
+    let last = space["pinned"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&last["kind"], &last["title"]),
+        (&"folder".into(), &"Reading".into())
+    );
+    assert_eq!(space["bookmarks"][0]["url"], "https://docs.rs/");
+
+    // Deleted: its tabs are in the chain's archive, the space is gone.
+    let tabs = |space: &serde_json::Value| -> usize {
+        fn count(nodes: &serde_json::Value) -> usize {
+            let nodes = nodes.as_array().map_or(&[][..], Vec::as_slice);
+            (nodes.iter())
+                .map(|n| {
+                    if n["kind"] == "folder" {
+                        count(&n["children"])
+                    } else {
+                        1
+                    }
+                })
+                .sum()
+        }
+        count(&space["pinned"]) + space["today"].as_array().map_or(0, Vec::len)
+    };
+    let had = tabs(&held["spaces"][0]);
+    assert!(had > 0, "the demo's space has tabs");
+    let before = refresh_archive(server.clone(), secret.clone(), dir.clone()).unwrap();
+    remove_space(dir.clone(), work.clone()).unwrap();
+    exchange(server.clone(), secret.clone(), phone(), vec![], dir.clone()).unwrap();
+    let held = held_sidebar(&chain);
+    assert_eq!(held["spaces"].as_array().unwrap().len(), 1);
+    let archive = refresh_archive(server, secret, dir).unwrap();
+    assert_eq!(archive.len(), before.len() + had);
 }
 
 #[test]
