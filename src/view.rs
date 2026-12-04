@@ -162,11 +162,12 @@ pub fn sidebar(snapshot: &SidebarSnapshot, version: u64, waiting: &HashSet<Strin
         .spaces
         .iter()
         .map(|space| {
-            let favorites = snapshot
-                .favorites
-                .iter()
-                .filter(|set| set.profile_id == space.profile_id)
-                .flat_map(|set| set.items.iter().filter_map(|t| page(t, true, waiting)))
+            // The favorites of the space's profile that are for this space
+            // (one may name the spaces it shows in), in the one order the
+            // favorites of all profiles have.
+            let favorites = (snapshot.favorites_of(&space.profile_id))
+                .filter(|t| snapshot.favorite_shows(t, &space.id))
+                .filter_map(|t| page(t, true, waiting))
                 .collect();
             let (mut pinned, mut bookmarks) = (Vec::new(), Vec::new());
             rows(&space.pinned, 0, waiting, &mut pinned);
@@ -275,6 +276,50 @@ mod tests {
             })
             .collect();
         assert_eq!(seen, [(0, "Reading"), (1, "https://f.example/")]);
+    }
+
+    #[test]
+    fn favorites_show_in_their_one_order_and_only_in_the_spaces_they_name() {
+        // As a desktop with the one list writes them: `favorite_list` in the
+        // order of the sidebar, the lists per profile beside it. `f3` is
+        // for space `s` only.
+        let fav = |id: &str, extra: serde_json::Value| {
+            let mut tab =
+                serde_json::json!({"id": id, "url": format!("https://{id}.example/"), "title": id});
+            tab.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            tab
+        };
+        let none = || serde_json::json!({});
+        let only = || serde_json::json!({"only_in": ["s"]});
+        let (f1, f2, f3) = (fav("f1", none()), fav("f2", none()), fav("f3", only()));
+        // In the one list each names its profile.
+        let listed = |tab: &serde_json::Value| {
+            let mut tab = tab.clone();
+            tab["profile_id"] = "p".into();
+            tab
+        };
+        let list = serde_json::json!([listed(&f3), listed(&f1), listed(&f2)]);
+        let space = |id: &str| serde_json::json!({"id": id, "title": id, "profile_id": "p", "pinned": [], "today": []});
+        let snapshot: SidebarSnapshot = serde_json::from_value(serde_json::json!({
+            "format": "magnetite-sidebar", "version": 1,
+            "profiles": [{"id": "p", "name": "Me", "is_default": true}],
+            "favorites": [{"profile_id": "p", "items": [f1, f2, f3]}],
+            "favorite_list": list,
+            "spaces": [space("s"), space("t")],
+        }))
+        .unwrap();
+        let shown = sidebar(&snapshot, 1, &HashSet::new());
+        let ids = |at: usize| -> Vec<&str> {
+            shown.spaces[at]
+                .favorites
+                .iter()
+                .map(|f| f.id.as_str())
+                .collect()
+        };
+        assert_eq!(ids(0), ["f3", "f1", "f2"], "the one list's order");
+        assert_eq!(ids(1), ["f1", "f2"], "not the one for the other space");
     }
 
     #[test]

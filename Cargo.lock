@@ -803,8 +803,8 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "magnetite-core"
-version = "0.0.21"
-source = "git+https://github.com/magnetite-browser/magnetite?tag=v0.0.21#1867ae4a41377ae3be23e238c067ac3c4171986f"
+version = "0.0.24"
+source = "git+https://github.com/magnetite-browser/magnetite?tag=v0.0.24#765c861b924804b20f867c4017f83b7c868ba557"
 dependencies = [
  "serde",
  "serde_json",
