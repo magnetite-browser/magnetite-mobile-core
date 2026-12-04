@@ -188,6 +188,65 @@ pub fn rename(dir: String, item: String, title: String) -> Result<Option<Sidebar
     change(&dir, edits::Change::Rename { item, title })
 }
 
+/// Give space `space` the icon `icon`: an emoji, or the name of one of the
+/// desktop's icons; none: no icon of its own.
+#[uniffi::export]
+pub fn set_space_icon(
+    dir: String,
+    space: String,
+    icon: Option<String>,
+) -> Result<Option<Sidebar>, SyncError> {
+    let icon = icon.map(|i| i.trim().to_string()).filter(|i| !i.is_empty());
+    change(&dir, edits::Change::SpaceIcon { item: space, icon })
+}
+
+/// Give space `space` the colour `accent`; none: no colour of its own.
+#[uniffi::export]
+pub fn set_space_color(
+    dir: String,
+    space: String,
+    accent: Option<Accent>,
+) -> Result<Option<Sidebar>, SyncError> {
+    let accent = accent.map(|a| {
+        let color = magnetite_core::Color {
+            red: a.red,
+            green: a.green,
+            blue: a.blue,
+        };
+        color.sanitised()
+    });
+    change(
+        &dir,
+        edits::Change::SpaceColor {
+            item: space,
+            accent,
+        },
+    )
+}
+
+/// Put space `space` before space `before`; last without one.
+#[uniffi::export]
+pub fn move_space(
+    dir: String,
+    space: String,
+    before: Option<String>,
+) -> Result<Option<Sidebar>, SyncError> {
+    change(
+        &dir,
+        edits::Change::MoveSpace {
+            item: space,
+            before,
+        },
+    )
+}
+
+/// Delete space `space`, as a desktop does: its pinned and Today tabs go to
+/// the archive, its bookmarks go with it. The last space stays.
+#[uniffi::export]
+pub fn remove_space(dir: String, space: String) -> Result<Option<Sidebar>, SyncError> {
+    change(&dir, edits::Change::RemoveSpace { item: space })
+}
+
 /// Unpin pinned tab `item`, or remove favorite `item`. It goes to the
 /// archive.
 #[uniffi::export]
@@ -258,6 +317,24 @@ pub fn archive_closed(
     Ok(chain::cached_archive(dir))
 }
 
+/// `url` without the parameters that only say where a visitor came from
+/// (`utm_source`, `fbclid` and the like), as the desktop's "Copy link"
+/// gives it: for a link that is copied or shared. One without any comes
+/// back as it is.
+#[uniffi::export]
+pub fn clean_link(url: String) -> String {
+    magnetite_core::links::clean_link(&url).0
+}
+
+/// `clean_link` for an address about to be opened, as the desktop opens
+/// one: an address with a signature stays whole (a signed download, a
+/// verification link, which break when a parameter goes), and so do the
+/// tracking names a page may need to work.
+#[uniffi::export]
+pub fn clean_opened_link(url: String) -> String {
+    magnetite_core::links::clean_opened_link(&url).0
+}
+
 fn change(dir: &str, change: edits::Change) -> Result<Option<Sidebar>, SyncError> {
     let dir = Path::new(dir);
     edits::propose(dir, change)?;
@@ -273,5 +350,32 @@ fn web_address(url: &str) -> Result<String, SyncError> {
         Err(SyncError::Address {
             reason: format!("only web pages can be added: {url}"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_lose_their_trackers_as_on_the_desktop() {
+        let tracked = "https://shop.example/item?id=7&utm_source=mail&fbclid=abc#top";
+        assert_eq!(
+            clean_link(tracked.into()),
+            "https://shop.example/item?id=7#top"
+        );
+        assert_eq!(
+            clean_opened_link(tracked.into()),
+            "https://shop.example/item?id=7#top"
+        );
+        // Opened, a signed address stays whole; copied, it loses the tracker.
+        let signed = "https://shop.example/verify?id=1&utm_source=mail&signature=f00";
+        assert_eq!(clean_opened_link(signed.into()), signed);
+        assert_eq!(
+            clean_link(signed.into()),
+            "https://shop.example/verify?id=1&signature=f00"
+        );
+        let plain = "https://example.org/";
+        assert_eq!(clean_link(plain.into()), plain);
     }
 }

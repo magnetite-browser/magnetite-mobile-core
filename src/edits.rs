@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use magnetite_core::archive::ArchivedTab;
-use magnetite_core::{FavoriteSet, Other, SidebarNode, SidebarSnapshot, Space, TabItem};
+use magnetite_core::{Color, Favorite, Other, SidebarNode, SidebarSnapshot, Space, TabItem};
 use serde::{Deserialize, Serialize};
 
 use crate::SyncError;
@@ -58,7 +58,7 @@ pub enum Change {
         url: String,
         title: String,
     },
-    /// A new favorite `item`, last among those of the space's profile.
+    /// A new favorite `item` in the space's profile, last of all favorites.
     Favorite {
         space: String,
         item: String,
@@ -89,6 +89,31 @@ pub enum Change {
         url: String,
         title: String,
     },
+    /// The icon of space `item`: an emoji, or the name of one of the
+    /// desktop's icons; none: no icon of its own. As `Restore`.
+    SpaceIcon {
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+    },
+    /// The colour of space `item`; none: no colour of its own. As
+    /// `Restore`.
+    SpaceColor {
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accent: Option<Color>,
+    },
+    /// Space `item` goes before space `before`; last without one, or with
+    /// one that is gone. As `Restore`.
+    MoveSpace {
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
+    /// Space `item` goes, as a desktop deletes one: its pinned and Today
+    /// tabs go to the archive like closed ones, its bookmarks go with it.
+    /// Never the last space. As `Restore`.
+    RemoveSpace { item: String },
 }
 
 impl Change {
@@ -102,7 +127,11 @@ impl Change {
             | Change::Remove { item }
             | Change::Restore { item }
             | Change::Forget { item }
-            | Change::Close { item, .. } => item,
+            | Change::Close { item, .. }
+            | Change::SpaceIcon { item, .. }
+            | Change::SpaceColor { item, .. }
+            | Change::MoveSpace { item, .. }
+            | Change::RemoveSpace { item } => item,
         }
     }
 }
@@ -377,18 +406,10 @@ pub fn apply_both(
                 .profile_id
                 .clone();
             let tab = new_tab(id, url, title);
-            match snapshot
-                .favorites
-                .iter_mut()
-                .find(|f| f.profile_id == profile)
-            {
-                Some(set) => set.items.push(tab),
-                None => snapshot.favorites.push(FavoriteSet {
-                    profile_id: profile,
-                    items: vec![tab],
-                    other: Other::new(),
-                }),
-            }
+            snapshot.favorites.push(Favorite {
+                profile_id: profile,
+                tab,
+            });
             Some(id.clone())
         }
         Change::NewSpace {
@@ -427,19 +448,82 @@ pub fn apply_both(
                 let removed = remove_pinned(&mut space.pinned, item);
                 gone.extend(removed.into_iter().map(|t| (t, Some(space.id.clone()))));
             }
-            for set in &mut snapshot.favorites {
-                let (out, stay) = std::mem::take(&mut set.items)
-                    .into_iter()
-                    .partition(|t| &t.id == item);
-                set.items = stay;
-                let space = space_of_profile(&snapshot.spaces, &set.profile_id);
-                gone.extend(Vec::into_iter(out).map(|t| (t, space.clone())));
+            let (out, stay): (Vec<Favorite>, Vec<Favorite>) =
+                (std::mem::take(&mut snapshot.favorites).into_iter())
+                    .partition(|f| &f.tab.id == item);
+            snapshot.favorites = stay;
+            for favorite in out {
+                let space = space_of_profile(&snapshot.spaces, &favorite.profile_id);
+                gone.push((favorite.tab, space));
             }
             for (tab, space) in gone {
                 if let Some(space) = space {
                     archive.push(archived(tab, space, at));
                 }
             }
+            None
+        }
+        Change::SpaceIcon { item, icon } => {
+            let space = snapshot.spaces.iter_mut().find(|s| &s.id == item)?;
+            if space.icon == *icon {
+                return None;
+            }
+            space.icon.clone_from(icon);
+            // An icon of its own image gives way to the one chosen.
+            space.icon_image = None;
+            Some(item.clone())
+        }
+        Change::SpaceColor { item, accent } => {
+            let space = snapshot.spaces.iter_mut().find(|s| &s.id == item)?;
+            if space.accent == *accent {
+                return None;
+            }
+            space.accent = *accent;
+            Some(item.clone())
+        }
+        Change::MoveSpace { item, before } => {
+            let spaces = &mut snapshot.spaces;
+            let from = spaces.iter().position(|s| &s.id == item)?;
+            let ids =
+                |spaces: &[Space]| -> Vec<String> { spaces.iter().map(|s| s.id.clone()).collect() };
+            let was = ids(spaces);
+            let space = spaces.remove(from);
+            let to = (before.as_ref())
+                .and_then(|b| spaces.iter().position(|s| &s.id == b))
+                .unwrap_or(spaces.len());
+            spaces.insert(to, space);
+            (ids(spaces) != was).then(|| item.clone())
+        }
+        Change::RemoveSpace { item } => {
+            if snapshot.spaces.len() < 2 {
+                return None;
+            }
+            let found = snapshot.spaces.iter().position(|s| &s.id == item)?;
+            // As closed tabs: none of a profile that keeps nothing (the
+            // space's, or a tab's own), and none of Magnetite's own pages.
+            let keeps =
+                |profile: &str| !(snapshot.profiles.iter()).any(|p| p.id == profile && p.ephemeral);
+            let space = &snapshot.spaces[found];
+            let recorded = keeps(&space.profile_id);
+            let tabs = (space.pinned.iter().flat_map(SidebarNode::tabs)).chain(&space.today);
+            let gone: Vec<TabItem> = tabs
+                .filter(|t| recorded && t.profile_id.as_deref().is_none_or(keeps))
+                .filter(|t| !t.url.starts_with("magnetite://"))
+                .cloned()
+                .collect();
+            for mut tab in gone {
+                // It comes back as a Today tab, where it was left.
+                tab.home_url = None;
+                tab.keep_active = false;
+                tab.end_panel();
+                archive.push(ArchivedTab {
+                    tab,
+                    space_id: item.clone(),
+                    archived_at: at,
+                    other: Other::new(),
+                });
+            }
+            snapshot.spaces.remove(found);
             None
         }
     }
@@ -466,7 +550,13 @@ fn shows(snapshot: &SidebarSnapshot, change: &Change) -> bool {
         Change::Rename { item, title } => title_of(snapshot, item) == Some(title.as_str()),
         Change::Remove { item } => !find_tab(snapshot, item),
         // No desktop makes these; nothing of them is ever left to show.
-        Change::Restore { .. } | Change::Forget { .. } | Change::Close { .. } => true,
+        Change::Restore { .. }
+        | Change::Forget { .. }
+        | Change::Close { .. }
+        | Change::SpaceIcon { .. }
+        | Change::SpaceColor { .. }
+        | Change::MoveSpace { .. }
+        | Change::RemoveSpace { .. } => true,
     }
 }
 
@@ -487,10 +577,7 @@ fn find_tab(snapshot: &SidebarSnapshot, id: &str) -> bool {
         })
     }
     snapshot.spaces.iter().any(|s| in_tree(&s.pinned, id))
-        || snapshot
-            .favorites
-            .iter()
-            .any(|f| f.items.iter().any(|t| t.id == id))
+        || snapshot.favorites.iter().any(|f| f.tab.id == id)
 }
 
 /// The name of space, folder, pinned tab or favorite `id`, if it is there.
@@ -511,7 +598,7 @@ fn title_of<'a>(snapshot: &'a SidebarSnapshot, id: &str) -> Option<&'a str> {
         }
     });
     space.or_else(|| {
-        (snapshot.favorites.iter().flat_map(|f| &f.items))
+        (snapshot.favorites.iter().map(|f| &f.tab))
             .find(|t| t.id == id)
             .map(|t| t.title.as_str())
     })
@@ -547,7 +634,7 @@ fn rename(snapshot: &mut SidebarSnapshot, id: &str, title: &str) -> bool {
     let favorite = snapshot
         .favorites
         .iter_mut()
-        .flat_map(|f| f.items.iter_mut())
+        .map(|f| &mut f.tab)
         .find(|t| t.id == id);
     favorite.is_some_and(|t| {
         t.custom_title = true;
@@ -649,7 +736,7 @@ mod tests {
         assert!(apply(&mut s, &rename("s")).is_some());
         assert!(apply(&mut s, &rename("gone")).is_none());
         assert_eq!(s.spaces[0].title, "Mine");
-        assert!(s.favorites[0].items[0].custom_title);
+        assert!(s.favorites[0].tab.custom_title);
 
         apply(&mut s, &Change::Remove { item: "t1".into() });
         apply(&mut s, &Change::Remove { item: "f1".into() });
@@ -743,5 +830,156 @@ mod tests {
         assert!(propose(&dir, pin("n")).is_err());
         assert!(pending(&dir).is_err());
         assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), "{ not json");
+    }
+
+    /// `snapshot` with a second space `t` behind `s`: a pinned tab away from
+    /// its page, a Today tab, one of Magnetite's own pages and a bookmark.
+    fn two_spaces() -> SidebarSnapshot {
+        let mut s = snapshot();
+        s.spaces.push(Space {
+            id: "t".into(),
+            title: "Play".into(),
+            profile_id: "p".into(),
+            pinned: vec![SidebarNode::Tab(TabItem {
+                home_url: Some("https://pin.example/".into()),
+                ..TabItem::new("p1", "https://pin.example/deep", "Pin")
+            })],
+            today: vec![
+                TabItem::new("n1", "https://now.example/", "Now"),
+                TabItem::new("own", "magnetite://ui/settings", "Settings"),
+            ],
+            bookmarks: vec![SidebarNode::Tab(TabItem::new(
+                "b1",
+                "https://b.example/",
+                "B",
+            ))],
+            ..Space::default()
+        });
+        s
+    }
+
+    #[test]
+    fn a_space_gets_an_icon_and_a_colour_once() {
+        let mut s = snapshot();
+        let icon = Change::SpaceIcon {
+            item: "s".into(),
+            icon: Some("rocket".into()),
+        };
+        let red = Color {
+            red: 1.0,
+            green: 0.0,
+            blue: 0.0,
+        };
+        let colour = Change::SpaceColor {
+            item: "s".into(),
+            accent: Some(red),
+        };
+        assert_eq!(apply(&mut s, &icon).as_deref(), Some("s"));
+        assert_eq!(apply(&mut s, &colour).as_deref(), Some("s"));
+        assert_eq!(
+            (s.spaces[0].icon.as_deref(), s.spaces[0].accent),
+            (Some("rocket"), Some(red))
+        );
+        // Made already: nothing waits to be shown.
+        assert!(apply(&mut s, &icon).is_none() && apply(&mut s, &colour).is_none());
+        // None of its own again, and nothing for a space that is not there.
+        let none = Change::SpaceColor {
+            item: "s".into(),
+            accent: None,
+        };
+        assert!(apply(&mut s, &none).is_some() && s.spaces[0].accent.is_none());
+        let gone = Change::SpaceIcon {
+            item: "gone".into(),
+            icon: None,
+        };
+        assert!(apply(&mut s, &gone).is_none());
+        // As it is listed for a desktop, which leaves an op it does not know alone.
+        let listed = serde_json::to_value(&none).unwrap();
+        assert_eq!(
+            listed,
+            serde_json::json!({"op": "space_color", "item": "s"})
+        );
+    }
+
+    #[test]
+    fn a_space_moves_before_another_or_to_the_end() {
+        let mut s = two_spaces();
+        let ids = |s: &SidebarSnapshot| -> Vec<String> {
+            s.spaces.iter().map(|x| x.id.clone()).collect()
+        };
+        let to = |item: &str, before: Option<&str>| Change::MoveSpace {
+            item: item.into(),
+            before: before.map(Into::into),
+        };
+        assert_eq!(apply(&mut s, &to("t", Some("s"))).as_deref(), Some("t"));
+        assert_eq!(ids(&s), ["t", "s"]);
+        assert!(
+            apply(&mut s, &to("t", Some("s"))).is_none(),
+            "it stands there"
+        );
+        // Last without a space to stand before, or with one that is gone.
+        assert!(apply(&mut s, &to("t", None)).is_some());
+        assert_eq!(ids(&s), ["s", "t"]);
+        assert!(apply(&mut s, &to("s", Some("gone"))).is_some());
+        assert_eq!(ids(&s), ["t", "s"]);
+    }
+
+    #[test]
+    fn a_removed_space_leaves_its_tabs_in_the_archive_and_the_last_one_stays() {
+        let mut s = two_spaces();
+        let mut archive = Vec::new();
+        let remove = |item: &str| Change::RemoveSpace { item: item.into() };
+        assert!(apply_both(&mut s, &mut archive, &remove("t"), 7).is_none());
+        assert_eq!(s.spaces.len(), 1);
+        // The pinned tab where it was left, the Today tab; not Magnetite's own
+        // page, and no bookmark.
+        let left: Vec<(&str, &str, Option<&str>)> = (archive.iter())
+            .map(|a| {
+                (
+                    a.tab.id.as_str(),
+                    a.tab.url.as_str(),
+                    a.tab.home_url.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            left,
+            [
+                ("p1", "https://pin.example/deep", None),
+                ("n1", "https://now.example/", None)
+            ]
+        );
+        assert!(
+            archive
+                .iter()
+                .all(|a| a.space_id == "t" && a.archived_at == 7)
+        );
+        // Made twice without harm, and never the last space.
+        assert!(apply_both(&mut s, &mut archive, &remove("t"), 8).is_none());
+        assert!(apply_both(&mut s, &mut archive, &remove("s"), 8).is_none());
+        assert_eq!((s.spaces.len(), archive.len()), (1, 2));
+    }
+
+    #[test]
+    fn a_space_whose_profile_keeps_nothing_leaves_no_record() {
+        let mut s = two_spaces();
+        s.profiles.push(magnetite_core::Profile {
+            id: "q".into(),
+            name: "Gone".into(),
+            is_default: false,
+            ephemeral: true,
+            isolated: false,
+            color: None,
+            other: Other::new(),
+        });
+        s.spaces[1].profile_id = "q".into();
+        let mut archive = Vec::new();
+        apply_both(
+            &mut s,
+            &mut archive,
+            &Change::RemoveSpace { item: "t".into() },
+            7,
+        );
+        assert_eq!((s.spaces.len(), archive.len()), (1, 0));
     }
 }
