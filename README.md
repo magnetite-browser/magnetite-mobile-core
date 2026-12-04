@@ -8,7 +8,10 @@ the archive it holds, and changing them. The apps call it through
 [UniFFI](https://mozilla.github.io/uniffi-rs/).
 
 A phone's changes to the sidebar (pin a page, add a favorite, a new space,
-rename, remove) and to the archive (bring a closed tab back, remove one for
+rename, remove; a space's icon, colour and place, and deleting one; a new
+folder, and where a favorite, a pinned tab or a folder stands; a bookmark
+saved or removed) and to
+the archive (bring a closed tab back, remove one for
 good) are shown at once, marked as waiting, and written into the chain by
 the phone itself: it reads the newest sidebar and archive, makes its changes
 in them and writes them as the next versions. A removed pinned tab or
@@ -31,7 +34,9 @@ another device can take over: a desktop then makes the changes it knows, as
 before phones wrote the sidebar. The format, the handover and the changes
 are described in `src/devices.rs` and `src/edits.rs`.
 
-- `src/lib.rs`: the functions the apps call.
+- `src/lib.rs`: the functions the apps call. Among them `clean_link` and
+  `clean_opened_link`, which take the tracking parameters out of an address
+  as the desktop does (`magnetite_core::links`).
 - `src/chain.rs`: the requests, and writing this phone's changes. They
   repeat part of the desktop's sync client (`crates/app/src/sync.rs` in
   magnetite); the two should become one crate.
