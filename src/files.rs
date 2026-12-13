@@ -5,7 +5,8 @@ use std::path::Path;
 
 /// Write `data` to `path` whole, readable by its owner only: written beside
 /// it under a name of its own and moved over it, so a reader never sees half
-/// of it, and two writes at once never write into one file.
+/// of it, and two writes at once never write into one file. A write that
+/// fails leaves no part behind.
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
@@ -19,6 +20,12 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     options.mode(0o600);
-    options.open(&part)?.write_all(data)?;
-    std::fs::rename(part, path)
+    let written = options
+        .open(&part)
+        .and_then(|mut file| file.write_all(data))
+        .and_then(|()| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
 }
