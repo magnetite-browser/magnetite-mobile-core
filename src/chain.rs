@@ -41,12 +41,8 @@ fn kept(dir: &Path) -> Option<Kept> {
     serde_json::from_slice(&std::fs::read(kept_path(dir)).ok()?).ok()
 }
 
-/// Written beside the file and moved over it, so a crash leaves the old one.
 fn keep(dir: &Path, kept: &Kept) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let part = dir.join("sidebar.json.part");
-    std::fs::write(&part, serde_json::to_vec(kept)?)?;
-    std::fs::rename(part, kept_path(dir))
+    crate::files::write_private(&kept_path(dir), &serde_json::to_vec(kept)?)
 }
 
 /// The archive last read, as kept in `archive.json`; `version` 0: the chain
@@ -107,12 +103,12 @@ pub fn archives(dir: &Path, space: &str) -> bool {
     })
 }
 
-/// Whether the sidebar last read, with this phone's edits on top, has space
-/// `space`. The phone's private space is not one of the chain's.
-pub fn has_space(dir: &Path, space: &str) -> bool {
-    kept(dir).is_some_and(|mut kept| {
+/// The ids of the spaces in the sidebar last read, with this phone's edits
+/// on top. The phone's private space is not one of the chain's.
+pub fn space_ids(dir: &Path) -> Vec<String> {
+    kept(dir).map_or_else(Vec::new, |mut kept| {
         edits::overlay(dir, &mut kept.snapshot);
-        kept.snapshot.spaces.iter().any(|s| s.id == space)
+        kept.snapshot.spaces.into_iter().map(|s| s.id).collect()
     })
 }
 
@@ -528,6 +524,39 @@ pub fn refresh(server: &str, secret: &str, dir: &Path) -> Result<Option<Sidebar>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_space_removal_refused_here_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("magnetite-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let snapshot: SidebarSnapshot = serde_json::from_str(
+            r#"{"format": "magnetite-sidebar", "version": 1,
+                "profiles": [{"id": "p", "name": "Me"}],
+                "spaces": [{"id": "home", "title": "Home", "profile_id": "p"},
+                           {"id": "work", "title": "Work", "profile_id": "p"}]}"#,
+        )
+        .unwrap();
+        keep(
+            &dir,
+            &Kept {
+                version: 1,
+                snapshot,
+            },
+        )
+        .unwrap();
+        let text = |p: &std::path::Path| p.to_str().unwrap().to_string();
+        let remove = |space: &str| crate::remove_space(text(&dir), space.into()).unwrap();
+        remove("home");
+        // The last space, and one that is not there: nothing is kept that a
+        // sidebar with a space more would make later.
+        remove("work");
+        remove("gone");
+        let kept: Vec<String> = (edits::pending(&dir).unwrap().iter())
+            .map(|e| e.change.item().to_string())
+            .collect();
+        assert_eq!(kept, ["home"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_https_or_this_device() {

@@ -244,6 +244,13 @@ pub fn move_space(
 /// the archive, its bookmarks go with it. The last space stays.
 #[uniffi::export]
 pub fn remove_space(dir: String, space: String) -> Result<Option<Sidebar>, SyncError> {
+    // Not kept when it is refused here, for the last space or one not
+    // shown: made later, after another device added a space, it would take
+    // more than was asked.
+    let spaces = chain::space_ids(Path::new(&dir));
+    if spaces.len() < 2 || !spaces.contains(&space) {
+        return Ok(chain::cached(Path::new(&dir)));
+    }
     change(&dir, edits::Change::RemoveSpace { item: space })
 }
 
@@ -311,7 +318,7 @@ pub fn add_bookmark(
     title: String,
 ) -> Result<Option<Sidebar>, SyncError> {
     let url = web_address(&url)?;
-    if !chain::has_space(Path::new(&dir), &space) {
+    if !chain::space_ids(Path::new(&dir)).contains(&space) {
         return Ok(chain::cached(Path::new(&dir)));
     }
     let id = edits::new_id();
