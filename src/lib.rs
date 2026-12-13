@@ -333,6 +333,14 @@ pub fn remove_bookmark(dir: String, item: String) -> Result<Option<Sidebar>, Syn
     change(&dir, edits::Change::RemoveBookmark { item })
 }
 
+/// Remove folder `folder` of a pinned tree. What is in it stays where the
+/// folder was, as on a desktop. A smart folder stays: only a desktop lets
+/// one go.
+#[uniffi::export]
+pub fn remove_folder(dir: String, folder: String) -> Result<Option<Sidebar>, SyncError> {
+    change(&dir, edits::Change::RemoveFolder { item: folder })
+}
+
 /// Unpin pinned tab `item`, or remove favorite `item`. It goes to the
 /// archive.
 #[uniffi::export]

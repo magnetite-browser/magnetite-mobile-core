@@ -160,6 +160,11 @@ pub enum Change {
     /// Bookmark `item` goes, for good: a bookmark leaves no record. As
     /// `Restore`.
     RemoveBookmark { item: String },
+    /// Folder `item` of a pinned tree goes; what is in it stays where the
+    /// folder was, as when a desktop deletes one. Not a smart folder: what
+    /// that one lists is its service's, and only a desktop can let it go.
+    /// As `Restore`.
+    RemoveFolder { item: String },
 }
 
 impl Change {
@@ -182,7 +187,8 @@ impl Change {
             | Change::NewFolder { item, .. }
             | Change::MovePinned { item, .. }
             | Change::Bookmark { item, .. }
-            | Change::RemoveBookmark { item } => item,
+            | Change::RemoveBookmark { item }
+            | Change::RemoveFolder { item } => item,
         }
     }
 
@@ -230,7 +236,8 @@ impl Change {
             | Change::SpaceIcon { item, .. }
             | Change::SpaceColor { item, .. }
             | Change::RemoveSpace { item }
-            | Change::RemoveBookmark { item } => vec![Some(item)],
+            | Change::RemoveBookmark { item }
+            | Change::RemoveFolder { item } => vec![Some(item)],
         };
         named.into_iter().flatten().map(String::as_str).collect()
     }
@@ -254,7 +261,8 @@ impl Change {
             | Change::RemoveSpace { .. }
             | Change::MoveFavorite { .. }
             | Change::MovePinned { .. }
-            | Change::RemoveBookmark { .. } => None,
+            | Change::RemoveBookmark { .. }
+            | Change::RemoveFolder { .. } => None,
         }
     }
 }
@@ -791,6 +799,16 @@ pub fn apply_both(
             }
             None
         }
+        Change::RemoveFolder { item } => {
+            let space =
+                (snapshot.spaces.iter_mut()).find(|s| in_tree(&s.pinned, item).is_some())?;
+            let at = in_tree(&space.pinned, item)?;
+            if !at.is_folder || at.smart || at.in_smart {
+                return None;
+            }
+            magnetite_core::sidebar::dissolve_folder(&mut space.pinned, item);
+            None
+        }
     }
 }
 
@@ -921,7 +939,8 @@ fn shows(snapshot: &SidebarSnapshot, change: &Change) -> bool {
         | Change::NewFolder { .. }
         | Change::MovePinned { .. }
         | Change::Bookmark { .. }
-        | Change::RemoveBookmark { .. } => true,
+        | Change::RemoveBookmark { .. }
+        | Change::RemoveFolder { .. } => true,
     }
 }
 
@@ -1465,6 +1484,36 @@ mod tests {
             parts.join(" ")
         }
         of(&s.spaces[0].pinned)
+    }
+
+    #[test]
+    fn a_removed_folder_leaves_what_it_held_where_it_was() {
+        let mut s = snapshot();
+        let x = Change::NewFolder {
+            space: "s".into(),
+            item: "x".into(),
+            title: "X".into(),
+            parent: None,
+        };
+        apply(&mut s, &x);
+        assert_eq!(tree(&s), "d[t1] x[]");
+        let remove = |item: &str| Change::RemoveFolder { item: item.into() };
+        apply(&mut s, &remove("d"));
+        assert_eq!(tree(&s), "t1 x[]");
+        // A tab is no folder: nothing goes.
+        apply(&mut s, &remove("t1"));
+        assert_eq!(tree(&s), "t1 x[]");
+        // A smart folder stays: what it lists is its service's.
+        let SidebarNode::Folder(x) = &mut s.spaces[0].pinned[1] else {
+            panic!("a folder")
+        };
+        x.smart = serde_json::from_value(serde_json::json!({
+            "source": {"service": "youtrack", "url": "https://example.org", "query": "for: me"},
+            "limit": 20, "refresh_minutes": 15, "items": [], "filled": false, "sort": "newest"
+        }))
+        .unwrap();
+        apply(&mut s, &remove("x"));
+        assert_eq!(tree(&s), "t1 x[]");
     }
 
     fn moved(item: &str, folder: Option<&str>, before: Option<&str>) -> Change {
