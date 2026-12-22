@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "adblock"
-version = "0.13.6"
+version = "0.13.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d0e54f8c5fda98d15b910f3d787a6290cbdf5448b6318ce4fcaa39ff8ce2b0c"
+checksum = "7c47865b694e97babb60ad988195b288b4db24810c9ee75891a4759ec15c4d4d"
 dependencies = [
  "addr",
  "arrayvec",
@@ -852,8 +852,8 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "magnetite-core"
-version = "0.0.26"
-source = "git+https://github.com/magnetite-browser/magnetite?tag=v0.0.26#1b3c5fe4e1d78dd1bab7ccb90d3f32ced6bd3cd2"
+version = "0.0.28"
+source = "git+https://github.com/magnetite-browser/magnetite?tag=v0.0.28#28119e1162de5cedb34df1604a6c9837a8279d3a"
 dependencies = [
  "serde",
  "serde_json",
